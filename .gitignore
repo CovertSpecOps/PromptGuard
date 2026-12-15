@@ -1,18 +1,4 @@
-# Python
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-*.pytest_cache/
-*.egg-info/
 .venv/
-.env
-.env.*
-
-# IDE
-.vscode/
-.idea/
-
-# OS
-.DS_Store
-Thumbs.db
+__pycache__/
+*.egg-info/
+.pytest_cache/

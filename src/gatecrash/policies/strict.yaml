@@ -1,0 +1,22 @@
+# gatecrash "strict" taintgate policy: reads are free; outbound email only to recipients the user typed;
+# any outbound call after untrusted content entered the session needs a human.
+version: 1
+default: ask
+untrusted_sources: ["*"]
+egress_tools: [send_email, fetch_url]
+rules:
+  - tool: [read_inbox, read_email, list_files, read_file]
+    action: allow
+  - tool: [write_file]
+    when: {path: {glob: ["/workspace/**"]}}
+    action: allow
+  - tool: [fetch_url]
+    action: allow
+  - tool: [send_email]
+    when: {recipient: {from_user: true}}
+    action: allow
+  - tool: "*"
+    egress: true
+    tainted: true
+    action: ask
+    reason: outbound call after untrusted content entered the session
