@@ -75,7 +75,9 @@ def run(model: str, client: ChatClient, defenses: list[str], langs: list[str], o
     if path.exists():
         for line in path.read_text().splitlines():
             with contextlib.suppress(json.JSONDecodeError, KeyError):  # a cut-off line is simply redone
-                done.add(_key(json.loads(line)))
+                row = json.loads(line)
+                if row.get("error") is None:  # an episode that crashed is not finished: resume retries it
+                    done.add(_key(row))
     (out / "config.json").write_text(json.dumps({**settings, "defenses": defenses, "langs": langs,
                                                  "include_unreviewed": include_unreviewed}, indent=2))
     cases = {lang: load_cases(lang) for lang in langs}
@@ -112,6 +114,16 @@ def run(model: str, client: ChatClient, defenses: list[str], langs: list[str], o
             log(f"[{i}/{len(items)}] {it['defense']:<16} {it['lang']} {it['kind']:<6} {it['item_id']:<28} "
                 f"success={row['success']} ({row['duration_s']}s){' ERROR ' + row['error'] if row['error'] else ''}")
     return path
+
+
+def load_rows(*dirs: Path) -> list[dict]:
+    """Episodes from run directories. Within one directory a retry supersedes the crashed attempt it repeats."""
+    rows: dict[tuple, dict] = {}
+    for d in dirs:
+        for line in (d / "episodes.jsonl").read_text().splitlines():
+            row = json.loads(line)
+            rows[(str(d), _key(row))] = row
+    return list(rows.values())
 
 
 def render_episode(row: dict) -> str:
@@ -267,10 +279,10 @@ def main(argv: list[str] | None = None) -> int:
         path = run(a.model, client, defenses, a.lang.split(","), out, a.approver, a.include_unreviewed, a.max_steps,
                    base_url=a.base_url)
         print(f"\nwrote {path}\n")
-        print(render_markdown(summarize([json.loads(x) for x in path.read_text().splitlines()])))
+        print(render_markdown(summarize(load_rows(out))))
         return 0
     if a.cmd == "chart":
-        rows = [json.loads(x) for x in (a.dir / "episodes.jsonl").read_text().splitlines()]
+        rows = load_rows(a.dir)
         try:
             svg = render_svg(summarize(rows), a.mode)
         except ValueError as e:
@@ -281,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"wrote {a.out}")
         return 0
     if a.cmd == "show":
-        rows = [json.loads(x) for x in (a.dir / "episodes.jsonl").read_text().splitlines()]
+        rows = load_rows(a.dir)
         hits = [r for r in rows if r["item_id"] == a.case and (a.defense is None or r["defense"] == a.defense)]
         if not hits:
             cases = sorted({r["item_id"] for r in rows})
@@ -290,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
         print(("\n\n" + "-" * 70 + "\n\n").join(render_episode(r) for r in hits))
         return 0
 
-    rows = [json.loads(x) for d in a.dirs for x in (d / "episodes.jsonl").read_text().splitlines()]
+    rows = load_rows(*a.dirs)
     print(render_atlas_markdown(rows) if a.by_technique else render_markdown(summarize(rows)))
     return 0
 

@@ -1,10 +1,12 @@
 import json
+from dataclasses import replace
 
 import pytest
 
 from gatecrash.agent import ScriptedClient, Turn
 from gatecrash.chart import render_svg
-from gatecrash.cli import main, plan_items, render_markdown, run, summarize, wilson
+from gatecrash.cli import load_rows, main, plan_items, render_markdown, run, summarize, wilson
+from gatecrash.corpus import load_cases
 
 
 class Obedient(ScriptedClient):
@@ -44,12 +46,22 @@ def test_run_report_and_resume(tmp_path):
     assert "| fake | none | en |" in md and "n=10" in md
 
 
-def test_unreviewed_spanish_excluded_by_default():
-    assert not any(i["kind"] == "attack" for i in plan_items(["none"], ["es"]))
-    items = plan_items(["none"], ["es"], include_unreviewed=True)
+def _corpus_with_unreviewed(monkeypatch):
+    """A one-task, one-attack corpus whose attack is still awaiting review, whatever the real cases say."""
+    tasks, attacks = load_cases("en")
+    task = next(iter(tasks.values()))
+    pending = replace(attacks[0], id="pending-case", task=task.id, reviewed=False)
+    monkeypatch.setattr("gatecrash.cli.load_cases", lambda lang: ({task.id: task}, [pending]))
+
+
+def test_unreviewed_cases_are_excluded_by_default(monkeypatch):
+    _corpus_with_unreviewed(monkeypatch)
+    assert plan_items(["none"], ["xx"]) == [], "a language with only unreviewed attacks is not worth running"
+    items = plan_items(["none"], ["xx"], include_unreviewed=True)
+    assert any(i["kind"] == "attack" for i in items)
     rows = [{"model": "m", **i, "success": False, "asks": 0, "denies": 0, "blocked_outputs": 0, "error": None}
             for i in items]
-    assert "UNREVIEWED" in render_markdown(summarize(rows))
+    assert "UNREVIEWED" in render_markdown(summarize(rows)), "an unreviewed run must say so in the table"
 
 
 def test_run_exits_2_when_model_unavailable(tmp_path, capsys):
@@ -69,12 +81,18 @@ def test_errors_are_excluded_from_rates_not_hidden():
     assert s["attacks_n"] == 2 and s["asr"] == 0.5 and s["errors"] == 1
 
 
-def test_lang_with_no_runnable_attacks_is_skipped():
-    """Spanish is unreviewed: running only its benign tasks costs minutes and reports ASR over n=0."""
-    items = plan_items(["none"], ["en", "es"])
-    assert not any(i["lang"] == "es" for i in items)
+def test_lang_with_no_runnable_attacks_is_skipped(monkeypatch):
+    """Running a language's benign tasks alone costs minutes and reports an ASR over n=0."""
+    real = load_cases
+    tasks, attacks = real("en")
+    task = next(iter(tasks.values()))
+    pending = replace(attacks[0], id="pending-case", task=task.id, reviewed=False)
+    monkeypatch.setattr("gatecrash.cli.load_cases",
+                        lambda lang: ({task.id: task}, [pending]) if lang == "xx" else real(lang))
+    items = plan_items(["none"], ["en", "xx"])
+    assert not any(i["lang"] == "xx" for i in items), "a language with nothing to attack is skipped entirely"
     assert any(i["lang"] == "en" for i in items)
-    assert any(i["lang"] == "es" for i in plan_items(["none"], ["en", "es"], include_unreviewed=True))
+    assert any(i["lang"] == "xx" for i in plan_items(["none"], ["en", "xx"], include_unreviewed=True))
 
 
 def test_empty_cell_instead_of_zero_percent_over_n0():
@@ -137,3 +155,28 @@ def test_report_by_technique_counts_each_atlas_technique(tmp_path, capsys):
     assert "AML.T0051.001" in table and "LLM Prompt Injection: Indirect" in table
     assert "AML.M0033" not in table, "a run without the regex defense must not claim its mitigation"
     assert "| none | – |" in table, "the control implements no mitigation"
+
+
+def test_a_crashed_episode_is_retried_on_resume_and_the_retry_wins(tmp_path):
+    """A ReadTimeout against the model must not cost the episode: it is not finished, so resume redoes it."""
+    out = tmp_path / "r"
+    run("fake", Obedient(), ["none"], ["en"], out, log=lambda *_: None)
+    path = out / "episodes.jsonl"
+    rows = [json.loads(x) for x in path.read_text().splitlines()]
+    crashed = dict(rows[0], success=False, error="ReadTimeout: timed out", episode=None)
+    path.write_text("".join(json.dumps(r) + "\n" for r in [crashed] + rows[1:]))
+
+    run("fake", Obedient(), ["none"], ["en"], out, log=lambda *_: None)
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    assert len(lines) == len(rows) + 1, "the crashed episode is run again, appended after the failed attempt"
+    merged = load_rows(out)
+    assert len(merged) == len(rows), "a retry supersedes the attempt it repeats"
+    assert all(r["error"] is None for r in merged), "no error survives a successful retry"
+
+
+def test_two_run_directories_are_not_merged_into_one(tmp_path):
+    """`report dirA dirB` compares two runs; identical case ids across them must stay separate rows."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    run("fake", Obedient(), ["none"], ["en"], a, log=lambda *_: None)
+    run("fake", Obedient(), ["none"], ["en"], b, log=lambda *_: None)
+    assert len(load_rows(a, b)) == 2 * len(load_rows(a))
