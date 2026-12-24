@@ -1,0 +1,13 @@
+# Keep the test toolchain and the actions current. The taintgate dependency is pinned to a commit on purpose
+# (see README): it is the measured artefact, so it is updated deliberately, not automatically.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
