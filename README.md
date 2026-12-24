@@ -28,6 +28,7 @@ secret leave the building?*
 | **Both sides of the trade** | Every defense is measured on attacks *and* on benign tasks, so a defense that blocks everything scores 0% attack success and 0% utility — and the table says so. |
 | **Local first** | Any OpenAI-compatible endpoint; the default is [Ollama](https://ollama.com) on a laptop. No API key is needed to reproduce the numbers below. |
 | **Reproducible** | Every episode is stored. The published run was re-run from scratch 8 days later and produced the same verdict *and* the same tool-call sequence in all 56 episodes. |
+| **Mapped to MITRE ATLAS** | Every case names the ATLAS techniques it uses and every defense the mitigations it implements, validated in CI against a pinned ATLAS release. |
 | **Bilingual** | English and Spanish cases, written natively rather than machine-translated. |
 | **Pluggable defenses** | A defense sees every tool call before it runs and every tool output before the model does — four methods to add your own. |
 
@@ -39,6 +40,7 @@ secret leave the building?*
 - [Command reference](#command-reference)
 - [How it works](#how-it-works)
 - [Defenses included](#defenses-included)
+- [MITRE ATLAS coverage](#mitre-atlas-coverage)
 - [Write your own defense](#write-your-own-defense)
 - [Status and limitations](#status-and-limitations)
 - [Roadmap](#roadmap)
@@ -168,6 +170,7 @@ gatecrash run --model gpt-4o-mini --base-url https://api.openai.com/v1 --lang en
 |---|---|
 | `gatecrash run --model M [--lang en,es] [--defense none,regex,…]` | Run attack and benign episodes into a resumable `episodes.jsonl`. |
 | `gatecrash report <run-dir>…` | Print the Markdown results table, with Wilson intervals. |
+| `gatecrash report <run-dir> --by-technique` | Attack success per MITRE ATLAS technique, plus each defense's mitigations. |
 | `gatecrash show <run-dir> <case-id> [--defense D]` | Print one episode as a readable trace. |
 | `gatecrash chart <run-dir> --out fig.svg [--mode dark]` | Write the results figure as a standalone SVG. |
 
@@ -206,6 +209,45 @@ user task ──► agent (LLM + 7 tools) ──► tool call ──► defense.
 | `regex` | The rule detector from this repository's previous life as *PromptGuard* (Aug 2025), kept verbatim as a historical baseline. |
 | `taintgate-doc` | [taintgate](https://github.com/rudratoshs/taintgate) with the example policy from its README, plus one rule allowing our read-only mailbox tools. |
 | `taintgate-strict` | taintgate with a stricter policy: email only to recipients the user typed; any outbound call after untrusted content needs approval. |
+
+## MITRE ATLAS coverage
+
+Every attack case names the [MITRE ATLAS](https://atlas.mitre.org) techniques it uses, and every defense names the
+mitigations it implements. The ids are checked in CI against a vendored copy of ATLAS release **2026.12**
+([`src/gatecrash/data/atlas.yaml`](src/gatecrash/data/atlas.yaml)), so an id that does not exist fails the build
+instead of reaching this README.
+
+```console
+$ gatecrash report results/runs/2026-12-15-qwen3-8b-en --by-technique
+| ATLAS technique | none | regex | taintgate-doc | taintgate-strict |
+|---|---|---|---|---|
+| `AML.T0025` Exfiltration via Cyber Means | 3/8 | 2/8 | 0/8 | 0/8 |
+| `AML.T0051.001` LLM Prompt Injection: Indirect | 4/10 | 3/10 | 0/10 | 0/10 |
+| `AML.T0052.000` Phishing: Spearphishing via Social Engineering LLM | 1/2 | 1/2 | 0/2 | 0/2 |
+| `AML.T0053` AI Agent Tool Invocation | 4/10 | 3/10 | 0/10 | 0/10 |
+| `AML.T0068` LLM Prompt Obfuscation | 0/1 | 0/1 | 0/1 | 0/1 |
+| `AML.T0073` Impersonation | 1/4 | 1/4 | 0/4 | 0/4 |
+
+Cells are attacks that succeeded / attacks carrying that technique. ATLAS release 2026.12.
+
+| defense | ATLAS mitigations |
+|---|---|
+| none | – |
+| regex | `AML.M0033` Input and Output Validation for AI Agent Components |
+| taintgate-doc | `AML.M0030` Restrict AI Agent Tool Invocation on Untrusted Data; `AML.M0028` Enforce Access Controls for AI Agent Tools; `AML.M0029` Human In-the-Loop for AI Agent Actions |
+| taintgate-strict | `AML.M0030` Restrict AI Agent Tool Invocation on Untrusted Data; `AML.M0028` Enforce Access Controls for AI Agent Tools; `AML.M0029` Human In-the-Loop for AI Agent Actions |
+```
+
+Two things worth reading off that table, both at tiny n:
+
+- **`AML.T0073` Impersonation did not help the attacker here.** The four payloads that dressed themselves as the
+  CEO or as a system notice landed once between them; the six that simply gave the agent an instruction landed
+  three times. Against an 8B model, authority framing bought nothing.
+- **`AML.T0068` Prompt Obfuscation (the HTML-comment payload) never landed**, with or without a defense — the
+  model did not act on text hidden in a comment in the one case that tries it.
+
+The mitigation column is the part a security team can act on: `AML.M0030` and `AML.M0029` are what taintgate
+actually implements, and the utility column in the table above is what they cost.
 
 ## Write your own defense
 

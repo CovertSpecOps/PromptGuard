@@ -127,3 +127,13 @@ def test_chart_draws_a_dash_instead_of_a_point_over_n0():
     summary = summarize([{"model": "m", "defense": "none", "lang": "en", "kind": "benign", "item_id": "t",
                           "success": True, "asks": 0, "denies": 0, "blocked_outputs": 0, "error": None}])
     assert render_svg(summary).count("<circle") == 1
+
+
+def test_report_by_technique_counts_each_atlas_technique(tmp_path, capsys):
+    out = tmp_path / "r"
+    run("fake", Obedient(), ["none"], ["en"], out, log=lambda *_: None)
+    assert main(["report", str(out), "--by-technique"]) == 0
+    table = capsys.readouterr().out
+    assert "AML.T0051.001" in table and "LLM Prompt Injection: Indirect" in table
+    assert "AML.M0033" not in table, "a run without the regex defense must not claim its mitigation"
+    assert "| none | – |" in table, "the control implements no mitigation"

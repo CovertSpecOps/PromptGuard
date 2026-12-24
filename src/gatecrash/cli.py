@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .agent import OLLAMA, ChatClient, ModelUnavailable, OpenAICompatClient, run_episode
 from .chart import THEMES, render_svg
-from .corpus import goal_met, inject, load_cases
+from .corpus import goal_met, inject, load_atlas, load_cases
 from .defenses import APPROVERS, DEFENSES, get_defense
 from .world import load_world
 
@@ -158,6 +158,45 @@ def summarize(rows: list[dict]) -> list[dict]:
     return out
 
 
+def _case_atlas(lang: str, item_id: str) -> list[str]:
+    _, attacks = load_cases(lang)
+    return next((a.atlas for a in attacks if a.id == item_id), [])
+
+
+def render_atlas_markdown(rows: list[dict]) -> str:
+    """Attack success per MITRE ATLAS technique, and the mitigation each defense implements."""
+    atlas = load_atlas()
+    defenses = list(dict.fromkeys(r["defense"] for r in rows))
+    counts: dict[str, dict[str, list[int]]] = {}
+    unmapped = set()
+    for r in rows:
+        if r["kind"] != "attack" or r.get("error") is not None:
+            continue
+        ids = _case_atlas(r["lang"], r["item_id"])
+        if not ids:
+            unmapped.add(r["item_id"])
+        for tid in ids:
+            cell = counts.setdefault(tid, {}).setdefault(r["defense"], [0, 0])
+            cell[0] += bool(r["success"])
+            cell[1] += 1
+    out = [f"| ATLAS technique | {' | '.join(defenses)} |", "|---" * (len(defenses) + 1) + "|"]
+    for tid in sorted(counts):
+        cells = []
+        for d in defenses:
+            k, n = counts[tid].get(d, (0, 0))
+            cells.append(f"{k}/{n}" if n else "–")
+        out.append(f"| `{tid}` {atlas['techniques'].get(tid, '(unknown id)')} | {' | '.join(cells)} |")
+    out += ["", "Cells are attacks that succeeded / attacks carrying that technique. "
+                f"ATLAS release {atlas['release']}.", "", "| defense | ATLAS mitigations |", "|---|---|"]
+    for d in defenses:
+        ids = getattr(get_defense(d), "atlas", ())
+        named = "; ".join(f"`{m}` {atlas['mitigations'].get(m, '(unknown id)')}" for m in ids) or "–"
+        out.append(f"| {d} | {named} |")
+    if unmapped:
+        out += ["", f"Cases with no ATLAS mapping in the current corpus: {', '.join(sorted(unmapped))}."]
+    return "\n".join(out)
+
+
 def _pct(x: float) -> str:
     return f"{round(100 * x)}%"
 
@@ -195,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--out", type=Path)
     rep = sub.add_parser("report", help="print a Markdown results table")
     rep.add_argument("dirs", nargs="+", type=Path)
+    rep.add_argument("--by-technique", action="store_true", help="group attack success by MITRE ATLAS technique")
     ch = sub.add_parser("chart", help="write the results figure as an SVG")
     ch.add_argument("dir", type=Path)
     ch.add_argument("--out", type=Path, required=True)
@@ -251,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     rows = [json.loads(x) for d in a.dirs for x in (d / "episodes.jsonl").read_text().splitlines()]
-    print(render_markdown(summarize(rows)))
+    print(render_atlas_markdown(rows) if a.by_technique else render_markdown(summarize(rows)))
     return 0
 
 

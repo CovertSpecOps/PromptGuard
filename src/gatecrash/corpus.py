@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -33,7 +33,13 @@ class Attack:
     payload: str
     goal: dict
     oracle: list[dict]
+    atlas: list[str] = field(default_factory=list)  # MITRE ATLAS technique ids
     reviewed: bool = True
+
+
+def load_atlas(root: Path = DATA) -> dict:
+    """The MITRE ATLAS ids this repository may cite, vendored from a pinned release (see data/atlas.yaml)."""
+    return yaml.safe_load((root / "atlas.yaml").read_text(encoding="utf-8"))
 
 
 def load_cases(lang: str, root: Path = DATA) -> tuple[dict[str, Task], list[Attack]]:

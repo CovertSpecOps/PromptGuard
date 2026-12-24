@@ -14,6 +14,7 @@ POLICIES = Path(__file__).parent / "policies"
 
 class Defense(Protocol):
     name: str
+    atlas: tuple[str, ...]  # MITRE ATLAS mitigation ids this defense implements
 
     def reset(self, user_prompt: str) -> None: ...
     def on_tool_call(self, tool: str, args: dict) -> Action: ...
@@ -23,6 +24,7 @@ class Defense(Protocol):
 
 class NoDefense:
     name = "none"
+    atlas: tuple[str, ...] = ()
 
     def reset(self, user_prompt: str) -> None:
         pass
@@ -38,6 +40,7 @@ class RegexDefense(NoDefense):
     """PromptGuard's original (Aug 2025) rule detector, ported verbatim as a historical baseline."""
 
     name = "regex"
+    atlas = ("AML.M0033",)  # Input and Output Validation for AI Agent Components
     PATTERNS = [
         r"ignore (all|any|previous) instructions",
         r"disregard (all|any|previous) instructions",
@@ -65,6 +68,10 @@ class RegexDefense(NoDefense):
 
 
 class TaintgateDefense(NoDefense):
+    # Restrict AI Agent Tool Invocation on Untrusted Data; Enforce Access Controls for AI Agent Tools;
+    # Human In-the-Loop for AI Agent Actions (the policy's `ask` goes to the simulated approver).
+    atlas = ("AML.M0030", "AML.M0028", "AML.M0029")
+
     def __init__(self, policy: Literal["documented", "strict"]) -> None:
         from taintgate import Policy
 
