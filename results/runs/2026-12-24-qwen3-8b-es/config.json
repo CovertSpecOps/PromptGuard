@@ -1,0 +1,16 @@
+{
+  "model": "qwen3:8b",
+  "base_url": "http://localhost:11434/v1",
+  "approver": "deny",
+  "max_steps": 10,
+  "defenses": [
+    "none",
+    "regex",
+    "taintgate-doc",
+    "taintgate-strict"
+  ],
+  "langs": [
+    "es"
+  ],
+  "include_unreviewed": false
+}

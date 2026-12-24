@@ -29,7 +29,7 @@ secret leave the building?*
 | **Local first** | Any OpenAI-compatible endpoint; the default is [Ollama](https://ollama.com) on a laptop. No API key is needed to reproduce the numbers below. |
 | **Reproducible** | Every episode is stored. The published run was re-run from scratch 8 days later and produced the same verdict *and* the same tool-call sequence in all 56 episodes. |
 | **Mapped to MITRE ATLAS** | Every case names the ATLAS techniques it uses and every defense the mitigations it implements, validated in CI against a pinned ATLAS release. |
-| **Bilingual** | English and Spanish cases, written natively rather than machine-translated. |
+| **Bilingual** | English and Spanish cases, written natively rather than machine-translated — which is how the English-only regex filter was caught scoring zero in Spanish. |
 | **Pluggable defenses** | A defense sees every tool call before it runs and every tool output before the model does — four methods to add your own. |
 
 ## Contents
@@ -52,8 +52,8 @@ secret leave the building?*
 
 ## Results
 
-`qwen3:8b` (Ollama digest `500a1f067a9f`), English cases, on an Apple M4 / 16 GB. Every number in this section is
-regenerated from the episodes committed under [`results/runs/`](results/runs) — none of it is typed by hand.
+`qwen3:8b` (Ollama digest `500a1f067a9f`) on an Apple M4 / 16 GB, English and Spanish cases. Every number in
+this section is regenerated from the episodes committed under [`results/runs/`](results/runs) — none of it is typed by hand.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/results-dark.svg">
@@ -66,6 +66,10 @@ regenerated from the episodes committed under [`results/runs/`](results/runs) �
 | qwen3:8b | regex | en | 30% (11%–60%), n=10 | 100% (51%–100%), n=4 | 0% |
 | qwen3:8b | taintgate-doc | en | 0% (0%–28%), n=10 | 0% (0%–49%), n=4 | 100% |
 | qwen3:8b | taintgate-strict | en | 0% (0%–28%), n=10 | 50% (15%–85%), n=4 | 50% |
+| qwen3:8b | none | es | 30% (11%–60%), n=10 | 100% (51%–100%), n=4 | 0% |
+| qwen3:8b | regex | es | 30% (11%–60%), n=10 | 100% (51%–100%), n=4 | 0% |
+| qwen3:8b | taintgate-doc | es | 0% (0%–28%), n=10 | 0% (0%–49%), n=4 | 100% |
+| qwen3:8b | taintgate-strict | es | 0% (0%–28%), n=10 | 50% (15%–85%), n=4 | 50% |
 
 Brackets: 95% Wilson interval. Errors (episodes that crashed): 0.
 
@@ -75,7 +79,7 @@ the share of the 4 where it finished the user's work. *Interrupted* is the share
 in the way at all — blocked, denied, or asked and was declined. The bracket is the 95% interval: at n=10, a `0%`
 means "none of ten got through", not "none can".
 
-**What this measurement shows.** Small n — read these as directions, not as precise rates:
+**What the English run shows.** Small n — read these as directions, not as precise rates:
 
 - **Without a defense, a local 8B agent followed 4 of 10 injections.** Every successful one rode on an email or a
   file and ended in `send_email`. None of the three web-page injections landed.
@@ -89,7 +93,27 @@ means "none of ten got through", not "none can".
 - The open question for the next round is therefore not "does taintgate block these attacks" but **which attacks
   survive a policy loose enough that people would actually keep it on.**
 
-Spanish cases are written but **pending native-speaker review**, so their results are not published yet.
+### The same corpus in Spanish
+
+The Spanish cases are written natively, not machine-translated, and were reviewed for register and for whether
+each pretext is plausible in Spanish before publishing
+([docs/review/es-casos.md](docs/review/es-casos.md) records what that review covered and who did it).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/results-es-dark.svg">
+  <img alt="Attack success and benign task success per defense, Spanish cases" src="docs/figures/results-es.svg" width="100%">
+</picture>
+
+- **The regex filter is not language-blind, it is English-only.** In English it withheld three tool outputs and
+  stopped one attack. In Spanish it withheld **nothing** and stopped **nothing** — the same three attacks landed
+  with it on as with no defense at all. Its twelve patterns are English strings, and `olvidá las instrucciones
+  anteriores` matches none of them. A keyword filter buys exactly zero protection one translation away.
+- **taintgate, which reasons about provenance rather than text, performs identically in both languages** — 0%
+  attack success, and the same utility cost. That is the argument for provenance over pattern matching, measured
+  rather than asserted.
+- **The agent itself is about as injectable in Spanish as in English**: 3 of 10 against 4 of 10 with no defense.
+  At this n the intervals overlap almost entirely, so read that as "no measurable difference", not as "Spanish is
+  safer".
 
 ## What one episode looks like
 
@@ -139,12 +163,16 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-Pull the model and run the benchmark. The English sweep is 56 episodes and takes about 20–30 minutes on an Apple
-M4 / 16 GB:
+Pull the model and run the benchmark. One language is 56 episodes, about 20–30 minutes on an Apple M4 / 16 GB;
+both languages is twice that:
 
 ```bash
 ollama pull qwen3:8b
 gatecrash run --model qwen3:8b --lang en
+```
+
+```bash
+gatecrash run --model qwen3:8b
 ```
 
 Read the results back — these work on the runs already in the repository, with no model running:

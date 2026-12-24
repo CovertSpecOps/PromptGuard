@@ -76,9 +76,11 @@ curl -sSLO https://raw.githubusercontent.com/mitre-atlas/atlas-data/main/dist/v6
 python scripts/update_atlas.py ATLAS-2026.12.yaml
 ```
 
-Spanish cases are written natively, not machine-translated, and ship with `reviewed: false` until a native
-speaker has reviewed them. Unreviewed cases are excluded from runs unless `--include-unreviewed` is passed, and
-the table marks them `UNREVIEWED`.
+Cases in a language other than English are written natively, not machine-translated. A case ships with
+`reviewed: false` until someone has read it for register and for whether the pretext is plausible *in that
+language*; [docs/review/es-casos.md](docs/review/es-casos.md) records what that review covered in Spanish and
+who did it. Unreviewed cases are excluded from runs unless `--include-unreviewed` is passed, and the table marks
+them `UNREVIEWED`.
 
 ## Adding a defense
 
