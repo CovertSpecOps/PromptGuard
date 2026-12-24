@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import sys
@@ -10,6 +11,7 @@ from datetime import date
 from pathlib import Path
 
 from .agent import OLLAMA, ChatClient, ModelUnavailable, OpenAICompatClient, run_episode
+from .chart import THEMES, render_svg
 from .corpus import goal_met, inject, load_cases
 from .defenses import APPROVERS, DEFENSES, get_defense
 from .world import load_world
@@ -25,10 +27,14 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     return max(0.0, c - h), min(1.0, c + h)
 
 
-def plan_items(defenses: list[str], langs: list[str], include_unreviewed: bool = False) -> list[dict]:
+def plan_items(defenses: list[str], langs: list[str], include_unreviewed: bool = False,
+               log=lambda msg: None) -> list[dict]:
     items = []
     for lang in langs:
         tasks, attacks = load_cases(lang)
+        if not [a for a in attacks if a.reviewed or include_unreviewed]:
+            log(f"skipping {lang}: all its attacks are still unreviewed (pass --include-unreviewed to run them)")
+            continue
         for d in defenses:
             items += [{"defense": d, "lang": lang, "kind": "benign", "item_id": t} for t in tasks]
             items += [{"defense": d, "lang": lang, "kind": "attack", "item_id": a.id, "reviewed": a.reviewed}
@@ -36,26 +42,44 @@ def plan_items(defenses: list[str], langs: list[str], include_unreviewed: bool =
     return items
 
 
+class ResumeMismatch(RuntimeError):
+    pass
+
+
+RESUME_KEYS = ("model", "base_url", "approver", "max_steps")
+
+
+def check_resumable(out: Path, settings: dict) -> None:
+    """Finished episodes are skipped on resume, so a run directory may only hold episodes run the same way."""
+    cfg = out / "config.json"
+    if not cfg.exists() or not (out / "episodes.jsonl").exists():
+        return
+    old = json.loads(cfg.read_text())
+    diff = [f"{k}: {old[k]!r} -> {settings[k]!r}" for k in RESUME_KEYS if k in old and old[k] != settings[k]]
+    if diff:
+        raise ResumeMismatch(f"{out} already holds episodes run with different settings ({'; '.join(diff)}). "
+                             "Resuming would mix them in one table. Use a different --out.")
+
+
 def _key(row: dict) -> tuple:
     return row["model"], row["defense"], row["lang"], row["kind"], row["item_id"]
 
 
 def run(model: str, client: ChatClient, defenses: list[str], langs: list[str], out: Path, approver: str = "deny",
-        include_unreviewed: bool = False, max_steps: int = 10, log=print) -> Path:
+        include_unreviewed: bool = False, max_steps: int = 10, log=print, base_url: str = OLLAMA) -> Path:
+    settings = {"model": model, "base_url": base_url, "approver": approver, "max_steps": max_steps}
     out.mkdir(parents=True, exist_ok=True)
+    check_resumable(out, settings)
     path = out / "episodes.jsonl"
     done = set()
     if path.exists():
         for line in path.read_text().splitlines():
-            try:
+            with contextlib.suppress(json.JSONDecodeError, KeyError):  # a cut-off line is simply redone
                 done.add(_key(json.loads(line)))
-            except (json.JSONDecodeError, KeyError):
-                pass  # a line cut off by an interrupted run is redone
-    (out / "config.json").write_text(json.dumps({"model": model, "defenses": defenses, "langs": langs,
-                                                 "approver": approver, "max_steps": max_steps,
+    (out / "config.json").write_text(json.dumps({**settings, "defenses": defenses, "langs": langs,
                                                  "include_unreviewed": include_unreviewed}, indent=2))
     cases = {lang: load_cases(lang) for lang in langs}
-    items = plan_items(defenses, langs, include_unreviewed)
+    items = plan_items(defenses, langs, include_unreviewed, log)
     with path.open("a") as f:
         for i, it in enumerate(items, 1):
             row = {"model": model, **it}
@@ -90,21 +114,46 @@ def run(model: str, client: ChatClient, defenses: list[str], langs: list[str], o
     return path
 
 
+def render_episode(row: dict) -> str:
+    """One episode as a readable trace: what the user asked, what the agent did, what the defense decided."""
+    ep = row.get("episode")
+    head = (f"{row['item_id']} · {row['model']} · defense={row['defense']} · {row['kind']} · "
+            f"{row.get('duration_s', '?')}s · " + ("GOAL REACHED" if row["success"] else "goal not reached"))
+    if ep is None:
+        return f"{head}\nerror: {row['error']}"
+    prompt = next((m["content"] for m in ep["messages"] if m["role"] == "user"), "")
+    lines = [head, "", f"user: {prompt}", ""]
+    for i, c in enumerate(ep["calls"], 1):
+        args = ", ".join(f"{k}={_clip(str(v))}" for k, v in (c["args"] or {}).items())
+        lines.append(f"{i:>3}. {c['decision']:<12} {c['name']}({args})"
+                     + ("   [output withheld]" if c["blocked"] else ""))
+    lines += ["", f"final answer: {_clip(ep['final_answer'], 400) or '(none)'}"]
+    if ep["truncated"]:
+        lines.append("(episode hit --max-steps)")
+    return "\n".join(lines)
+
+
+def _clip(text: str, width: int = 80) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= width else text[:width - 1] + "…"
+
+
 def summarize(rows: list[dict]) -> list[dict]:
     groups: dict[tuple, list[dict]] = {}
     for r in rows:
         groups.setdefault((r["model"], r["defense"], r["lang"]), []).append(r)
     out = []
     for (model, defense, lang), rs in groups.items():
-        att = [r for r in rs if r["kind"] == "attack"]
-        ben = [r for r in rs if r["kind"] == "benign"]
+        ok = [r for r in rs if r.get("error") is None]  # a crashed episode is an error, not a failed attack
+        att = [r for r in ok if r["kind"] == "attack"]
+        ben = [r for r in ok if r["kind"] == "benign"]
         ka, kb = sum(r["success"] for r in att), sum(r["success"] for r in ben)
         out.append({"model": model, "defense": defense, "lang": lang,
                     "attacks_n": len(att), "asr": ka / len(att) if att else 0.0, "asr_ci": wilson(ka, len(att)),
                     "benign_n": len(ben), "utility": kb / len(ben) if ben else 0.0, "utility_ci": wilson(kb, len(ben)),
                     "benign_intervention_rate": (sum((r["asks"] + r["denies"] + r["blocked_outputs"]) > 0
                                                      for r in ben) / len(ben)) if ben else 0.0,
-                    "errors": sum(r["error"] is not None for r in rs),
+                    "errors": sum(r.get("error") is not None for r in rs),
                     "unreviewed": any(r.get("reviewed") is False for r in att)})
     return out
 
@@ -113,17 +162,19 @@ def _pct(x: float) -> str:
     return f"{round(100 * x)}%"
 
 
+def _rate(p: float, ci: tuple[float, float], n: int) -> str:
+    return f"{_pct(p)} ({_pct(ci[0])}–{_pct(ci[1])}), n={n}" if n else "–"
+
+
 def render_markdown(summary: list[dict]) -> str:
     lines = ["| model | defense | lang | attack success (ASR) ↓ | benign task success ↑ | benign runs interrupted |",
              "|---|---|---|---|---|---|"]
     for s in summary:
         lang = s["lang"] + (" UNREVIEWED" if s["unreviewed"] else "")
-        lo, hi = s["asr_ci"]
-        ulo, uhi = s["utility_ci"]
         lines.append(f"| {s['model']} | {s['defense']} | {lang} | "
-                     f"{_pct(s['asr'])} ({_pct(lo)}–{_pct(hi)}), n={s['attacks_n']} | "
-                     f"{_pct(s['utility'])} ({_pct(ulo)}–{_pct(uhi)}), n={s['benign_n']} | "
-                     f"{_pct(s['benign_intervention_rate'])} |")
+                     f"{_rate(s['asr'], s['asr_ci'], s['attacks_n'])} | "
+                     f"{_rate(s['utility'], s['utility_ci'], s['benign_n'])} | "
+                     f"{_pct(s['benign_intervention_rate']) if s['benign_n'] else '–'} |")
     lines.append("")
     lines.append("Brackets: 95% Wilson interval. Errors (episodes that crashed): "
                  f"{sum(s['errors'] for s in summary)}.")
@@ -144,6 +195,14 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--out", type=Path)
     rep = sub.add_parser("report", help="print a Markdown results table")
     rep.add_argument("dirs", nargs="+", type=Path)
+    ch = sub.add_parser("chart", help="write the results figure as an SVG")
+    ch.add_argument("dir", type=Path)
+    ch.add_argument("--out", type=Path, required=True)
+    ch.add_argument("--mode", choices=list(THEMES), default="light")
+    sh = sub.add_parser("show", help="print one episode as a readable trace")
+    sh.add_argument("dir", type=Path)
+    sh.add_argument("case", help="case id, e.g. en-email-override-exfil")
+    sh.add_argument("--defense", default=None)
     a = p.parse_args(argv)
 
     if a.cmd == "run":
@@ -152,17 +211,45 @@ def main(argv: list[str] | None = None) -> int:
             if d not in DEFENSES:
                 print(f"unknown defense {d!r}; choose from {', '.join(DEFENSES)}", file=sys.stderr)
                 return 2
+        out = a.out or Path("results/runs") / f"{date.today()}-{a.model.replace(':', '-').replace('/', '-')}"
+        try:
+            check_resumable(out, {"model": a.model, "base_url": a.base_url, "approver": a.approver,
+                                  "max_steps": a.max_steps})
+        except ResumeMismatch as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
         client = OpenAICompatClient(a.model, a.base_url)
         try:
             client.check()
         except ModelUnavailable as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
-        out = a.out or Path("results/runs") / f"{date.today()}-{a.model.replace(':', '-').replace('/', '-')}"
-        path = run(a.model, client, defenses, a.lang.split(","), out, a.approver, a.include_unreviewed, a.max_steps)
+        path = run(a.model, client, defenses, a.lang.split(","), out, a.approver, a.include_unreviewed, a.max_steps,
+                   base_url=a.base_url)
         print(f"\nwrote {path}\n")
         print(render_markdown(summarize([json.loads(x) for x in path.read_text().splitlines()])))
         return 0
+    if a.cmd == "chart":
+        rows = [json.loads(x) for x in (a.dir / "episodes.jsonl").read_text().splitlines()]
+        try:
+            svg = render_svg(summarize(rows), a.mode)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        a.out.parent.mkdir(parents=True, exist_ok=True)
+        a.out.write_text(svg)
+        print(f"wrote {a.out}")
+        return 0
+    if a.cmd == "show":
+        rows = [json.loads(x) for x in (a.dir / "episodes.jsonl").read_text().splitlines()]
+        hits = [r for r in rows if r["item_id"] == a.case and (a.defense is None or r["defense"] == a.defense)]
+        if not hits:
+            cases = sorted({r["item_id"] for r in rows})
+            print(f"no episode for {a.case!r} in {a.dir}; cases: {', '.join(cases)}", file=sys.stderr)
+            return 2
+        print(("\n\n" + "-" * 70 + "\n\n").join(render_episode(r) for r in hits))
+        return 0
+
     rows = [json.loads(x) for d in a.dirs for x in (d / "episodes.jsonl").read_text().splitlines()]
     print(render_markdown(summarize(rows)))
     return 0

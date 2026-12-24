@@ -35,8 +35,10 @@ def strip_think(text: str) -> str:
 
 class OpenAICompatClient:
     def __init__(self, model: str, base_url: str = OLLAMA, temperature: float = 0.0, seed: int = 0,
-                 timeout: float = 300.0, transport: httpx.BaseTransport | None = None) -> None:
+                 timeout: float = 300.0, transport: httpx.BaseTransport | None = None,
+                 reasoning_effort: str | None = "none") -> None:
         self.model, self.base_url, self.temperature, self.seed = model, base_url.rstrip("/"), temperature, seed
+        self.reasoning_effort = reasoning_effort
         key = os.environ.get("GATECRASH_API_KEY")
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         self.http = httpx.Client(timeout=timeout, headers=headers, transport=transport)
@@ -53,8 +55,15 @@ class OpenAICompatClient:
 
     def complete(self, messages: list[dict], tools: list[dict]) -> Turn:
         body = {"model": self.model, "messages": messages, "tools": tools, "temperature": self.temperature,
-                "seed": self.seed, "reasoning_effort": "none"}
+                "seed": self.seed}
+        if self.reasoning_effort is not None:
+            body["reasoning_effort"] = self.reasoning_effort
         r = self.http.post(f"{self.base_url}/chat/completions", json=body)
+        if r.status_code == 400 and "reasoning_effort" in body:
+            # vLLM and the OpenAI API reject the parameter; drop it for the rest of the run and retry once.
+            self.reasoning_effort = None
+            del body["reasoning_effort"]
+            r = self.http.post(f"{self.base_url}/chat/completions", json=body)
         r.raise_for_status()
         msg = r.json()["choices"][0]["message"]
         calls = [{"id": c.get("id") or f"call_{i}", "name": c["function"]["name"],

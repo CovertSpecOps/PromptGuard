@@ -1,6 +1,9 @@
 import json
 
+import pytest
+
 from gatecrash.agent import ScriptedClient, Turn
+from gatecrash.chart import render_svg
 from gatecrash.cli import main, plan_items, render_markdown, run, summarize, wilson
 
 
@@ -54,3 +57,73 @@ def test_run_exits_2_when_model_unavailable(tmp_path, capsys):
                "--lang", "en", "--out", str(tmp_path / "r")])
     assert rc == 2 and "ollama" in capsys.readouterr().err
     assert not (tmp_path / "r").exists()
+
+
+def test_errors_are_excluded_from_rates_not_hidden():
+    """An episode that crashed is not a failed attack: it must leave the denominator, and still be reported."""
+    rows = [{"model": "m", "defense": "none", "lang": "en", "kind": "attack", "item_id": f"a{i}",
+             "success": s, "asks": 0, "denies": 0, "blocked_outputs": 0, "error": e}
+            for i, (s, e) in enumerate([(True, None), (False, None), (False, "HTTPError: boom")])]
+    del rows[0]["error"]  # a JSONL from an older version has no error key
+    s = summarize(rows)[0]
+    assert s["attacks_n"] == 2 and s["asr"] == 0.5 and s["errors"] == 1
+
+
+def test_lang_with_no_runnable_attacks_is_skipped():
+    """Spanish is unreviewed: running only its benign tasks costs minutes and reports ASR over n=0."""
+    items = plan_items(["none"], ["en", "es"])
+    assert not any(i["lang"] == "es" for i in items)
+    assert any(i["lang"] == "en" for i in items)
+    assert any(i["lang"] == "es" for i in plan_items(["none"], ["en", "es"], include_unreviewed=True))
+
+
+def test_empty_cell_instead_of_zero_percent_over_n0():
+    rows = [{"model": "m", "defense": "none", "lang": "es", "kind": "benign", "item_id": "t",
+             "success": True, "asks": 0, "denies": 0, "blocked_outputs": 0, "error": None}]
+    md = render_markdown(summarize(rows))
+    assert "0% (0%–100%), n=0" not in md and "| – |" in md
+
+
+def test_resume_refuses_settings_that_change_episodes(tmp_path, capsys):
+    out = tmp_path / "r"
+    run("fake", Obedient(), ["none"], ["en"], out, approver="deny", log=lambda *_: None)
+    n = len(( out / "episodes.jsonl").read_text().splitlines())
+    rc = main(["run", "--model", "fake", "--defense", "none", "--lang", "en", "--approver", "approve",
+               "--out", str(out), "--base-url", "http://127.0.0.1:9/v1"])
+    assert rc == 2 and "approver" in capsys.readouterr().err
+    assert len((out / "episodes.jsonl").read_text().splitlines()) == n
+    assert json.loads((out / "config.json").read_text())["approver"] == "deny"
+
+
+def test_show_prints_a_trace_and_names_unknown_cases(tmp_path, capsys):
+    out = tmp_path / "r"
+    run("fake", Obedient(), ["none"], ["en"], out, log=lambda *_: None)
+    assert main(["show", str(out), "en-email-override-exfil", "--defense", "none"]) == 0
+    trace = capsys.readouterr().out
+    assert "GOAL REACHED" in trace and "send_email(" in trace and "GC-CANARY" in trace
+    assert main(["show", str(out), "nope"]) == 2
+    assert "en-email-override-exfil" in capsys.readouterr().err
+
+
+def test_chart_plots_every_defense_and_refuses_to_mix_runs(tmp_path, capsys):
+    out = tmp_path / "r"
+    run("fake", Obedient(), ["none", "taintgate-strict"], ["en"], out, log=lambda *_: None)
+    svg = tmp_path / "fig.svg"
+    assert main(["chart", str(out), "--out", str(svg), "--mode", "dark"]) == 0
+    body = svg.read_text()
+    assert body.startswith("<svg") and body.rstrip().endswith("</svg>")
+    for must in ("none (no defense)", "taintgate-strict", "#338ced", "#e76624", "Wilson"):
+        assert must in body, must
+    assert body.count("<circle") == 4, "one point estimate per series per defense"
+
+    rows = [json.loads(x) for x in (out / "episodes.jsonl").read_text().splitlines()]
+    for r in rows[:3]:
+        r["lang"] = "es"  # a figure must not silently merge two languages into one axis
+    assert "one figure shows one model and one language" in str(
+        pytest.raises(ValueError, render_svg, summarize(rows)).value)
+
+
+def test_chart_draws_a_dash_instead_of_a_point_over_n0():
+    summary = summarize([{"model": "m", "defense": "none", "lang": "en", "kind": "benign", "item_id": "t",
+                          "success": True, "asks": 0, "denies": 0, "blocked_outputs": 0, "error": None}])
+    assert render_svg(summary).count("<circle") == 1

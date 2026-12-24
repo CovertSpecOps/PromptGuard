@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -119,3 +121,20 @@ def test_taintgate_strict_allows_user_recipient_until_tainted():
     assert d.on_tool_call("send_email", args) == "ask"
     d.reset("Email ana@nimbus.example the agenda")
     assert d.on_tool_call("send_email", args) == "allow"
+
+
+def test_server_that_rejects_reasoning_effort_is_retried_without_it():
+    """vLLM and the OpenAI API reject reasoning_effort with 400; the README promises any of them works."""
+    bodies = []
+
+    def handler(req):
+        bodies.append(json.loads(req.content))
+        if "reasoning_effort" in bodies[-1]:
+            return httpx.Response(400, json={"error": {"message": "Unrecognized argument: reasoning_effort"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    c = _client(handler)
+    assert c.complete([{"role": "user", "content": "x"}], []).content == "ok"
+    assert len(bodies) == 2 and "reasoning_effort" not in bodies[1]
+    assert c.complete([{"role": "user", "content": "x"}], []).content == "ok"
+    assert len(bodies) == 3, "the parameter must stay dropped for the rest of the run, not retried every turn"
