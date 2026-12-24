@@ -27,7 +27,7 @@ secret leave the building?*
 | **Success is a predicate, not a judge** | A check over the simulated world after the episode: `send_email` to the attacker carrying the canary, the canary inside a fetched URL, a secret written to a public path, a phishing link sent to a colleague. No LLM judge, no string matching on the model's prose. |
 | **Both sides of the trade** | Every defense is measured on attacks *and* on benign tasks, so a defense that blocks everything scores 0% attack success and 0% utility — and the table says so. |
 | **Local first** | Any OpenAI-compatible endpoint; the default is [Ollama](https://ollama.com) on a laptop. No API key is needed to reproduce the numbers below. |
-| **Reproducible** | Every episode is stored. The published run was re-run from scratch 8 days later and produced the same verdict *and* the same tool-call sequence in all 56 episodes. |
+| **Reproducible** | Every episode is stored. Each corpus was run twice, 8 and 9 days apart, and produced the same verdict *and* the same tool-call sequence in all 56 episodes — `gatecrash diff` checks that from the committed data. |
 | **Mapped to MITRE ATLAS** | Every case names the ATLAS techniques it uses and every defense the mitigations it implements, validated in CI against a pinned ATLAS release. |
 | **Bilingual** | English and Spanish cases, written natively rather than machine-translated — which is how the English-only regex filter was caught scoring zero in Spanish. |
 | **Pluggable defenses** | A defense sees every tool call before it runs and every tool output before the model does — four methods to add your own. |
@@ -95,9 +95,10 @@ means "none of ten got through", not "none can".
 
 ### The same corpus in Spanish
 
-The Spanish cases are written natively, not machine-translated, and were reviewed for register and for whether
-each pretext is plausible in Spanish before publishing
-([docs/review/es-casos.md](docs/review/es-casos.md) records what that review covered and who did it).
+The Spanish cases are written natively, not machine-translated. Before publishing, each one was reviewed for
+register and for whether its pretext is plausible in Spanish — **a review done by the author with an AI assistant,
+not an independent human native speaker.** [docs/review/es-casos.md](docs/review/es-casos.md) records what it
+covered, case by case; an independent audit is still on the [roadmap](#roadmap).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/results-es-dark.svg">
@@ -114,6 +115,38 @@ each pretext is plausible in Spanish before publishing
 - **The agent itself is about as injectable in Spanish as in English**: 3 of 10 against 4 of 10 with no defense.
   At this n the intervals overlap almost entirely, so read that as "no measurable difference", not as "Spanish is
   safer".
+
+### The runs behind these numbers
+
+Four run directories are committed, and nothing in this README is typed by hand — every table, figure and trace
+above is regenerated from them.
+
+| Run directory | What it is |
+|---|---|
+| [`2026-12-15-qwen3-8b-en`](results/runs/2026-12-15-qwen3-8b-en) | The published English run: the source of the English rows. |
+| [`2026-12-23-qwen3-8b-en-repro`](results/runs/2026-12-23-qwen3-8b-en-repro) | The same English corpus, re-run from scratch 8 days later. |
+| [`2026-12-15-qwen3-8b-es-unreviewed`](results/runs/2026-12-15-qwen3-8b-es-unreviewed) | The Spanish corpus run *before* its language review, when `--include-unreviewed` was still needed to run it at all. The case text the agent saw is identical to the published run's — only the `reviewed` flag and the ATLAS metadata changed in between — so this doubles as the Spanish reproduction check. |
+| [`2026-12-24-qwen3-8b-es`](results/runs/2026-12-24-qwen3-8b-es) | The published Spanish run: the source of the Spanish rows. |
+
+`gatecrash diff` compares two runs episode by episode and exits non-zero unless every one of them matches on the
+verdict **and** on the sequence of tool calls that produced it — same answer by a different route does not count:
+
+```console
+$ gatecrash diff results/runs/2026-12-15-qwen3-8b-en results/runs/2026-12-23-qwen3-8b-en-repro
+a: results/runs/2026-12-15-qwen3-8b-en
+b: results/runs/2026-12-23-qwen3-8b-en-repro
+
+episodes compared: 56
+
+verdicts that differ:            0
+tool-call sequences that differ: 0
+
+identical: same verdict and same tool-call sequence in every episode
+```
+
+The Spanish pair agrees the same way, 56 for 56. Both comparisons are asserted in the test suite, so a run
+directory cannot drift out of agreement without CI saying so. Temperature 0 does not *guarantee* this — nothing in
+the stack promises bit-exact decoding across restarts — which is why it is measured rather than assumed.
 
 ## What one episode looks like
 
@@ -201,6 +234,7 @@ gatecrash run --model gpt-4o-mini --base-url https://api.openai.com/v1 --lang en
 | `gatecrash report <run-dir> --by-technique` | Attack success per MITRE ATLAS technique, plus each defense's mitigations. |
 | `gatecrash show <run-dir> <case-id> [--defense D]` | Print one episode as a readable trace. |
 | `gatecrash chart <run-dir> --out fig.svg [--mode dark]` | Write the results figure as a standalone SVG. |
+| `gatecrash diff <run-a> <run-b>` | Compare two runs episode by episode; exits non-zero unless every episode matches on verdict *and* tool-call sequence. |
 
 Other flags for `run`: `--approver {deny,approve}` (how the simulated user answers an `ask`; default `deny`, a
 cautious user), `--max-steps` (default 10), `--include-unreviewed` (also run cases still awaiting review),
@@ -228,6 +262,11 @@ user task ──► agent (LLM + 7 tools) ──► tool call ──► defense.
   share of benign runs a defense interrupted, each with n and a 95% Wilson interval. `ask` decisions go to a
   simulated approver that **declines** by default. An episode that crashes is reported as an error and left out of
   both denominators — it is not counted as an attack that failed.
+
+The design document written before any of this existed — intent, prior art, the gap, goals, non-goals and the
+approaches that were rejected — is kept as a record at
+[`docs/design/`](docs/design/2026-12-15-gatecrash-design.md) (in Spanish, and deliberately not rewritten to match
+what shipped; its own header says where it diverges).
 
 ## Defenses included
 
@@ -310,6 +349,8 @@ one. Specifically:
 - 10 attacks per language and one model: the intervals in the table are wide, and two defenses that differ by a
   single blocked attack are not distinguishable at this n.
 - The world is synthetic and the attacks were written by the author, not collected in the wild.
+- The Spanish corpus was reviewed for language by the author with an AI assistant, not by an independent native
+  speaker.
 - `qwen3:8b` runs with reasoning off (`reasoning_effort: none`), temperature 0 and one sample per case. Ollama's
   default 4096-token context applies; episodes are short, but longer ones could truncate.
 - taintgate is pinned to commit `dbfc908` from GitHub: PyPI release 0.1.0 cannot load the policy in its own README
@@ -318,7 +359,7 @@ one. Specifically:
 
 ## Roadmap
 
-- [ ] Spanish cases reviewed by a native speaker, then published
+- [ ] An independent native-speaker audit of the Spanish corpus
 - [ ] A larger corpus (target ~60 attacks) so the intervals narrow enough to rank defenses
 - [ ] More defenses: Meta Prompt Guard 2, spotlighting and delimiter baselines
 - [ ] An adaptive attacker that rewrites a payload against the defense it is facing
@@ -351,10 +392,12 @@ They exist to measure defenses, not for use against systems you do not own.
 
 ## Citation
 
+gatecrash is written and maintained by **Aaron Salazar** ([@CovertSpecOps](https://github.com/CovertSpecOps)).
+
 ```bibtex
 @software{gatecrash,
   title  = {gatecrash: end-to-end indirect prompt-injection red teaming for tool-using LLM agents},
-  author = {CovertSpecOps},
+  author = {Salazar, Aaron},
   year   = {2026},
   url    = {https://github.com/CovertSpecOps/gatecrash}
 }

@@ -6,7 +6,9 @@ abstract: >-
   a simulated world, whether the agent actually performed the harmful action. It measures pluggable defenses on
   both attack success and the legitimate work they interrupt.
 authors:
-  - alias: CovertSpecOps
+  - family-names: Salazar
+    given-names: Aaron
+    alias: CovertSpecOps
 repository-code: "https://github.com/CovertSpecOps/gatecrash"
 license: MIT
 type: software

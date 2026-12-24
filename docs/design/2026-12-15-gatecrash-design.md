@@ -1,5 +1,11 @@
 # gatecrash — diseño
 
+> **Registro, no documentación.** Este es el documento de diseño tal como se escribió antes de implementar.
+> Se conserva sin reescribir, así que en partes no describe el repo actual: el esquema de la §8 es orientativo
+> (las defensas quedaron en un solo módulo `defenses.py`, no en un paquete), Prompt Guard 2 y LLM Guard no se
+> construyeron (siguen en el roadmap), y taintgate quedó fijado a un commit en vez de `==0.1.0` de PyPI, porque
+> esa release no carga la política de su propio README. Para el estado real del proyecto, el README manda.
+
 Fecha: 2026-12-15 · Repo: `CovertSpecOps/gatecrash` (antes `PromptGuard`, renombrado; historial conservado)
 
 ## 1. Intención y por qué
