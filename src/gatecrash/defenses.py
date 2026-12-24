@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Literal, Protocol
+from typing import Literal, Protocol
 
 Action = Literal["allow", "deny", "ask"]
 Approver = Callable[[str, dict], bool]

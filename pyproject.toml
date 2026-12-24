@@ -12,7 +12,7 @@ requires-python = ">=3.11"
 dependencies = ["httpx>=0.27", "PyYAML>=6", "taintgate @ git+https://github.com/rudratoshs/taintgate@dbfc9080d1399448c424e82cdb214e0e27503744"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
 gatecrash = "gatecrash.cli:main"
@@ -22,6 +22,12 @@ packages = ["src/gatecrash"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "C4", "SIM"]
 
 [tool.hatch.metadata]
 allow-direct-references = true
