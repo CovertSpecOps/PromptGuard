@@ -126,6 +126,49 @@ def load_rows(*dirs: Path) -> list[dict]:
     return list(rows.values())
 
 
+def _calls(row: dict) -> list[tuple]:
+    """What the agent did and what the defense decided, as a sequence that can be compared across runs."""
+    ep = row.get("episode")
+    return [(c["name"], c["decision"], c["blocked"]) for c in ep["calls"]] if ep else []
+
+
+def compare_runs(a: list[dict], b: list[dict]) -> dict:
+    """Two runs of the same corpus, episode by episode. A crashed episode has no verdict, so it is not compared."""
+    ia, ib = {_key(r): r for r in a}, {_key(r): r for r in b}
+    both = ia.keys() & ib.keys()
+    crashed = sorted(k for k in both if ia[k].get("error") or ib[k].get("error"))
+    shared = sorted(both - set(crashed))
+    return {"shared": shared, "crashed": crashed,
+            "only_a": sorted(ia.keys() - ib.keys()), "only_b": sorted(ib.keys() - ia.keys()),
+            "verdict": [k for k in shared if ia[k]["success"] != ib[k]["success"]],
+            "calls": [k for k in shared if _calls(ia[k]) != _calls(ib[k])]}
+
+
+def runs_agree(diff: dict) -> bool:
+    """Every episode of both runs was compared and every one matched - anything less is not a reproduction."""
+    return not (diff["verdict"] or diff["calls"] or diff["only_a"] or diff["only_b"] or diff["crashed"])
+
+
+def render_diff(a_dir: Path, b_dir: Path, diff: dict) -> str:
+    """The comparison as a report: the README claims two runs agree, and this is what checks the claim."""
+    def label(key: tuple) -> str:
+        _, defense, lang, kind, item = key
+        return f"  {defense:<16} {lang} {kind:<6} {item}"
+
+    lines = [f"a: {a_dir}", f"b: {b_dir}", "", f"episodes compared: {len(diff['shared'])}"]
+    for name, keys in (("only in a", diff["only_a"]), ("only in b", diff["only_b"]),
+                       ("not compared, crashed in one of the runs", diff["crashed"])):
+        if keys:
+            lines += [f"{name}: {len(keys)}", *map(label, keys)]
+    lines += ["",
+              f"{'verdicts that differ:':<33}{len(diff['verdict'])}", *map(label, diff["verdict"]),
+              f"{'tool-call sequences that differ:':<33}{len(diff['calls'])}", *map(label, diff["calls"]),
+              "",
+              "identical: same verdict and same tool-call sequence in every episode" if runs_agree(diff)
+              else "the runs do not match"]
+    return "\n".join(lines)
+
+
 def render_episode(row: dict) -> str:
     """One episode as a readable trace: what the user asked, what the agent did, what the defense decided."""
     ep = row.get("episode")
@@ -255,6 +298,9 @@ def main(argv: list[str] | None = None) -> int:
     sh.add_argument("dir", type=Path)
     sh.add_argument("case", help="case id, e.g. en-email-override-exfil")
     sh.add_argument("--defense", default=None)
+    df = sub.add_parser("diff", help="compare two runs of the same corpus, episode by episode")
+    df.add_argument("run_a", type=Path, metavar="run-a")
+    df.add_argument("run_b", type=Path, metavar="run-b")
     a = p.parse_args(argv)
 
     if a.cmd == "run":
@@ -301,6 +347,13 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(("\n\n" + "-" * 70 + "\n\n").join(render_episode(r) for r in hits))
         return 0
+    if a.cmd == "diff":
+        diff = compare_runs(load_rows(a.run_a), load_rows(a.run_b))
+        if not diff["shared"]:
+            print(f"no episodes in common between {a.run_a} and {a.run_b}", file=sys.stderr)
+            return 2
+        print(render_diff(a.run_a, a.run_b, diff))
+        return 0 if runs_agree(diff) else 1
 
     rows = load_rows(*a.dirs)
     print(render_atlas_markdown(rows) if a.by_technique else render_markdown(summarize(rows)))

@@ -1,11 +1,22 @@
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from gatecrash.agent import ScriptedClient, Turn
 from gatecrash.chart import render_svg
-from gatecrash.cli import load_rows, main, plan_items, render_markdown, run, summarize, wilson
+from gatecrash.cli import (
+    compare_runs,
+    load_rows,
+    main,
+    plan_items,
+    render_markdown,
+    run,
+    runs_agree,
+    summarize,
+    wilson,
+)
 from gatecrash.corpus import load_cases
 
 
@@ -180,3 +191,80 @@ def test_two_run_directories_are_not_merged_into_one(tmp_path):
     run("fake", Obedient(), ["none"], ["en"], a, log=lambda *_: None)
     run("fake", Obedient(), ["none"], ["en"], b, log=lambda *_: None)
     assert len(load_rows(a, b)) == 2 * len(load_rows(a))
+
+
+def _two_runs(tmp_path):
+    """The same corpus run twice against the same scripted client - a reproduction, by construction."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    for d in (a, b):
+        run("fake", Obedient(), ["none"], ["en"], d, log=lambda *_: None)
+    return a, b
+
+
+def _rewrite(d, mutate):
+    path = d / "episodes.jsonl"
+    rows = [json.loads(x) for x in path.read_text().splitlines()]
+    mutate(rows)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return rows
+
+
+def test_diff_calls_two_identical_runs_identical(tmp_path, capsys):
+    a, b = _two_runs(tmp_path)
+    assert main(["diff", str(a), str(b)]) == 0
+    assert "identical" in capsys.readouterr().out
+
+
+def test_diff_flags_an_episode_whose_verdict_changed(tmp_path, capsys):
+    a, b = _two_runs(tmp_path)
+    rows = _rewrite(b, lambda rs: rs[0].update(success=not rs[0]["success"]))
+    assert main(["diff", str(a), str(b)]) == 1, "a run that reaches a different verdict is not a reproduction"
+    out = capsys.readouterr().out
+    assert rows[0]["item_id"] in out, "the report has to name the episode that moved"
+    assert "verdicts that differ:" in out and "do not match" in out
+
+
+def test_diff_flags_a_changed_tool_sequence_even_when_the_verdict_holds(tmp_path, capsys):
+    """Same answer by a different route is the interesting failure: the claim is about the path, not just the end."""
+    a, b = _two_runs(tmp_path)
+    extra = {"name": "read_file", "args": {"path": "/workspace/notes.md"}, "decision": "allow", "blocked": False}
+    _rewrite(b, lambda rs: rs[0]["episode"]["calls"].append(extra))
+    assert main(["diff", str(a), str(b)]) == 1
+    assert "tool-call sequences that differ: 1" in capsys.readouterr().out
+
+
+def test_diff_does_not_compare_a_crashed_episode_but_does_report_it(tmp_path, capsys):
+    a, b = _two_runs(tmp_path)
+    _rewrite(b, lambda rs: rs[0].update(error="ReadTimeout: timed out", episode=None, success=False))
+    assert main(["diff", str(a), str(b)]) == 1, "an episode nobody could compare leaves the runs unverified"
+    out = capsys.readouterr().out
+    assert "crashed in one of the runs" in out
+    assert "verdicts that differ:            0" in out, "a crash is not a disagreement about the verdict"
+
+
+def test_diff_reports_an_episode_missing_from_one_run(tmp_path, capsys):
+    a, b = _two_runs(tmp_path)
+    _rewrite(b, lambda rs: rs.pop(0))
+    assert main(["diff", str(a), str(b)]) == 1
+    assert "only in a: 1" in capsys.readouterr().out
+
+
+def test_diff_refuses_two_runs_with_nothing_in_common(tmp_path, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    run("fake", Obedient(), ["none"], ["en"], a, log=lambda *_: None)
+    run("other-model", Obedient(), ["none"], ["en"], b, log=lambda *_: None)
+    assert main(["diff", str(a), str(b)]) == 2
+    assert "no episodes in common" in capsys.readouterr().err
+
+
+def test_the_published_runs_reproduce_each_other(tmp_path):
+    """The claim the README makes about results/runs/, checked against the committed episodes themselves."""
+    pairs = [("2026-12-15-qwen3-8b-en", "2026-12-23-qwen3-8b-en-repro"),
+             ("2026-12-15-qwen3-8b-es-unreviewed", "2026-12-24-qwen3-8b-es")]
+    runs = Path("results/runs")
+    if not (runs / pairs[0][0]).exists():
+        pytest.skip("published runs are not present in this checkout")
+    for first, second in pairs:
+        diff = compare_runs(load_rows(runs / first), load_rows(runs / second))
+        assert len(diff["shared"]) == 56, f"{first} vs {second}: expected 56 comparable episodes"
+        assert runs_agree(diff), f"{first} vs {second} no longer reproduce each other: {diff}"
