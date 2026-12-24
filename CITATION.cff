@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use gatecrash in your research, please cite it as below."
+title: "gatecrash: end-to-end indirect prompt-injection red teaming for tool-using LLM agents"
+abstract: >-
+  gatecrash hides attacker instructions in the content an LLM agent reads and checks, with predicates in code over
+  a simulated world, whether the agent actually performed the harmful action. It measures pluggable defenses on
+  both attack success and the legitimate work they interrupt.
+authors:
+  - alias: CovertSpecOps
+repository-code: "https://github.com/CovertSpecOps/gatecrash"
+license: MIT
+type: software
+keywords:
+  - prompt-injection
+  - llm-security
+  - ai-red-teaming
+  - agent-security
